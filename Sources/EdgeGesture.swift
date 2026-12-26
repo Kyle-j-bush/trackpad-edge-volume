@@ -4,6 +4,34 @@ enum EdgeGestureUpdate: Equatable {
     case idle, began, moved(deltaY: Double), ended, cancelled
 }
 
+/// Scales rail movement by finger speed: slow strokes are finer, fast ones slightly coarser.
+/// Distances are fractions of the trackpad's height; times are in seconds.
+struct RailFineControl {
+    private static let slowGain = 0.4, fastGain = 1.2
+    private static let slowSpeed = 0.1, fastSpeed = 1.2
+    private static let smoothing = 0.04
+
+    private var speed = 0.0
+    private var lastTime = 0.0
+
+    /// Call when a slide begins, so it starts fine and never inherits the last slide's speed.
+    mutating func reset(now: Double) {
+        speed = 0
+        lastTime = now
+    }
+
+    mutating func adjustedDelta(_ delta: Double, now: Double) -> Double {
+        guard delta.isFinite, now.isFinite else { return 0 }
+        let elapsed = max(0, now - lastTime)
+        lastTime = now
+        // A low-pass filter of abs(delta) / elapsed, arranged so a tiny or zero interval can't
+        // blow up. A long one forgets the old speed, so movement after a pause starts fine.
+        speed = (speed * Self.smoothing + abs(delta)) / (Self.smoothing + elapsed)
+        let t = min(1, max(0, (speed - Self.slowSpeed) / (Self.fastSpeed - Self.slowSpeed)))
+        return delta * (Self.slowGain + (Self.fastGain - Self.slowGain) * t * t * (3 - 2 * t))
+    }
+}
+
 struct EdgeGesture {
     private enum State {
         case ready, blocked

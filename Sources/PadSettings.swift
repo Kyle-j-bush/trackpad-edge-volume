@@ -3,11 +3,20 @@ import SwiftUI
 @MainActor
 final class PadSettingsModel: ObservableObject {
     @Published var mode: PadMode
-    @Published var buttons: [PadAction]
+    @Published var layouts: [PadPreset: [PadAction]]
+    @Published var automaticPresets: Bool
 
-    init(mode: PadMode, buttons: [PadAction]) {
+    init(mode: PadMode, layouts: [PadPreset: [PadAction]], automaticPresets: Bool) {
         self.mode = mode
-        self.buttons = buttons
+        self.layouts = layouts
+        self.automaticPresets = automaticPresets
+    }
+
+    func buttons(for preset: PadPreset) -> [PadAction] {
+        guard let buttons = layouts[preset], buttons.count == PadAction.defaults.count else {
+            return preset.defaultButtons
+        }
+        return buttons
     }
 }
 
@@ -15,11 +24,13 @@ struct PadSettings: View {
     @ObservedObject var model: PadSettingsModel
     let showSetup: () -> Void
     let modeChanged: (PadMode) -> Void
-    let buttonsChanged: ([PadAction]) -> Void
+    let buttonsChanged: (PadPreset, [PadAction]) -> Void
+    let automaticPresetsChanged: (Bool) -> Void
     @StateObject private var editState = EditState()
 
     private final class EditState: ObservableObject {
         @Published var isEditing = false
+        @Published var preset = PadPreset.standard
     }
 
     private let ink = Color(red: 0.09, green: 0.17, blue: 0.19)
@@ -41,6 +52,10 @@ struct PadSettings: View {
                 .pickerStyle(.segmented)
                 .frame(width: 235)
                 Spacer()
+                Label("On-device only", systemImage: "lock")
+                    .font(.callout)
+                    .foregroundStyle(quiet)
+                Spacer()
                 if model.mode == .controlPad {
                     Text("Hold to activate").foregroundStyle(quiet)
                     Label("Right Command", systemImage: "command")
@@ -60,9 +75,17 @@ struct PadSettings: View {
             trackpad.padding(.horizontal, 47)
 
             HStack {
-                Label("On-device only", systemImage: "lock")
-                    .font(.callout)
-                    .foregroundStyle(quiet)
+                Picker("Layout", selection: $editState.preset) {
+                    ForEach(PadPreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                .frame(width: 170)
+                .help("Choose a layout to preview or customize")
+                Toggle("Switch by app", isOn: Binding(get: { model.automaticPresets }, set: { value in
+                    DispatchQueue.main.async { automaticPresetsChanged(value) }
+                }))
+                .help("When off, the control pad always uses the Default layout")
                 Spacer()
                 Button("Permissions…", action: showSetup)
                     .help("Allow control of QuickTime Player and Spotify")
@@ -85,23 +108,25 @@ struct PadSettings: View {
         })
     }
 
-    private func buttonSelection(_ index: Int) -> Binding<PadAction> {
-        Binding(get: { model.buttons[index] }, set: { value in
+    private func buttonSelection(_ index: Int, for preset: PadPreset) -> Binding<PadAction> {
+        Binding(get: { model.buttons(for: preset)[index] }, set: { value in
             DispatchQueue.main.async {
-                var buttons = model.buttons
+                var buttons = model.buttons(for: preset)
                 buttons[index] = value
-                buttonsChanged(buttons)
+                buttonsChanged(preset, buttons)
             }
         })
     }
 
     private var trackpad: some View {
-        VStack(spacing: 12) {
+        let preset = editState.preset
+        let buttons = model.buttons(for: preset)
+        return VStack(spacing: 12) {
             HStack(spacing: 0) {
-                ForEach(model.buttons.indices, id: \.self) { index in
+                ForEach(buttons.indices, id: \.self) { index in
                     if index != 0 { Divider().frame(height: 27) }
                     if editState.isEditing {
-                        Picker("Button \(index + 1)", selection: buttonSelection(index)) {
+                        Picker("Button \(index + 1)", selection: buttonSelection(index, for: preset)) {
                             ForEach(PadAction.allCases) { action in
                                 Label(action.title, systemImage: action.symbol).tag(action)
                             }
@@ -111,8 +136,8 @@ struct PadSettings: View {
                         .frame(maxWidth: .infinity)
                     } else {
                         VStack(spacing: 5) {
-                            Image(systemName: model.buttons[index].symbol).foregroundStyle(quiet)
-                            Text(model.buttons[index].title).font(.system(size: 11, weight: .semibold))
+                            Image(systemName: buttons[index].symbol).foregroundStyle(quiet)
+                            Text(buttons[index].title).font(.system(size: 11, weight: .semibold))
                         }
                         .frame(maxWidth: .infinity)
                         .accessibilityElement(children: .combine)

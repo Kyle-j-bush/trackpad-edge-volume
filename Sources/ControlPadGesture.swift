@@ -4,7 +4,8 @@ enum PadMode: String, CaseIterable { case volumeOnly, controlPad }
 enum PadRail: Equatable { case volume, brightness }
 
 enum PadAction: String, CaseIterable, Identifiable {
-    case notes, screenshot, desktop, playback, previousTrack, nextTrack, mute, missionControl, off
+    case notes, screenshot, desktop, homeFolder, downloadsFolder, applicationsFolder
+    case playback, previousTrack, nextTrack, seekBack, seekForward, mute, missionControl, off
 
     static let defaults: [Self] = [.notes, .screenshot, .desktop, .playback, .mute]
     var id: Self { self }
@@ -13,6 +14,11 @@ enum PadAction: String, CaseIterable, Identifiable {
         case .notes: "Notes"
         case .screenshot: "Screenshot"
         case .desktop: "Show Desktop"
+        case .homeFolder: "Home"
+        case .downloadsFolder: "Downloads"
+        case .applicationsFolder: "Applications"
+        case .seekBack: "Back 15s"
+        case .seekForward: "Forward 15s"
         case .playback: "Play / Pause"
         case .previousTrack: "Previous Track"
         case .nextTrack: "Next Track"
@@ -26,12 +32,49 @@ enum PadAction: String, CaseIterable, Identifiable {
         case .notes: "note.text"
         case .screenshot: "viewfinder"
         case .desktop: "desktopcomputer"
+        case .homeFolder: "house"
+        case .downloadsFolder: "arrow.down.circle"
+        case .applicationsFolder: "square.grid.2x2"
+        case .seekBack: "gobackward.15"
+        case .seekForward: "goforward.15"
         case .playback: "playpause"
         case .previousTrack: "backward.end"
         case .nextTrack: "forward.end"
         case .mute: "speaker.slash"
         case .missionControl: "rectangle.3.group"
         case .off: "minus"
+        }
+    }
+}
+
+enum PadPreset: String, CaseIterable, Identifiable {
+    case standard, finder, spotify, quickTime
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .standard: "Default"
+        case .finder: "Finder"
+        case .spotify: "Spotify"
+        case .quickTime: "QuickTime"
+        }
+    }
+
+    var defaultButtons: [PadAction] {
+        switch self {
+        case .standard: PadAction.defaults
+        case .finder: [.homeFolder, .downloadsFolder, .applicationsFolder, .desktop, .screenshot]
+        case .spotify: [.previousTrack, .seekBack, .playback, .seekForward, .nextTrack]
+        case .quickTime: [.seekBack, .playback, .seekForward, .mute, .desktop]
+        }
+    }
+
+    static func active(for bundleIdentifier: String?) -> Self {
+        switch bundleIdentifier {
+        case "com.apple.finder": .finder
+        case "com.spotify.client": .spotify
+        case "com.apple.QuickTimePlayerX": .quickTime
+        default: .standard
         }
     }
 }

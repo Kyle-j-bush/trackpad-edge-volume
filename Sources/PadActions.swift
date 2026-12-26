@@ -4,13 +4,14 @@ import CoreServices
 import Darwin
 
 enum PadFailure: LocalizedError {
-    case brightnessUnavailable, noPlayer
+    case brightnessUnavailable, noPlayer, playerChanged
     case notRunning(MediaApp), needsAccess(MediaApp), accessDenied(MediaApp), nothingOpen(MediaApp)
 
     var errorDescription: String? {
         switch self {
         case .brightnessUnavailable: "Built-in brightness is unavailable"
         case .noPlayer: "Open Spotify, or bring QuickTime Player to the front"
+        case .playerChanged: "Playback app changed. Try again"
         case .notRunning(let app): "Open \(app.name) first"
         case .needsAccess(let app): "Allow \(app.name), then try again"
         case .accessDenied(let app): "Allow \(app.name) in System Settings > Privacy & Security > Automation"
@@ -87,8 +88,34 @@ enum ScreenBrightness {
     }
 }
 
+struct SpotifyPlayback {
+    let title: String
+    let artist: String
+    let elapsed: Int
+    let duration: Int
+    let isPlaying: Bool
+
+    init?(_ reply: NSAppleEventDescriptor) {
+        guard reply.numberOfItems == 5,
+              let title = reply.atIndex(1)?.stringValue, !title.isEmpty,
+              let artist = reply.atIndex(2)?.stringValue,
+              let elapsed = reply.atIndex(3)?.int32Value,
+              let duration = reply.atIndex(4)?.int32Value,
+              let isPlaying = reply.atIndex(5)?.booleanValue else { return nil }
+        self.title = title
+        self.artist = artist
+        self.duration = max(0, Int(duration))
+        self.elapsed = min(max(0, Int(elapsed)), self.duration)
+        self.isPlaying = isPlaying
+    }
+}
+
 @MainActor
 enum PadActions {
+    static func openFolder(_ url: URL) throws {
+        guard NSWorkspace.shared.open(url) else { throw CocoaError(.fileNoSuchFile) }
+    }
+
     static func launch(_ identifier: String) throws {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier),
               NSWorkspace.shared.open(url) else { throw CocoaError(.fileNoSuchFile) }
@@ -116,7 +143,7 @@ enum PadActions {
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: options)
     }
 
-    private static func run(_ command: String, in app: MediaApp) throws {
+    private static func run(_ command: String, in app: MediaApp) throws -> NSAppleEventDescriptor {
         guard app.isRunning else { throw PadFailure.notRunning(app) }
         switch app.access(ask: false) {
         case noErr: break
@@ -126,12 +153,15 @@ enum PadActions {
         default: throw PadFailure.accessDenied(app)
         }
         var error: NSDictionary?
-        guard NSAppleScript(source: script(command, for: app))?
-            .executeAndReturnError(&error).booleanValue == true else { throw PadFailure.nothingOpen(app) }
+        guard let reply = NSAppleScript(source: script(command, for: app))?.executeAndReturnError(&error),
+              reply.booleanValue || (app == .spotify && reply.numberOfItems == 5) else {
+            throw PadFailure.nothingOpen(app)
+        }
+        return reply
     }
 
     static func script(_ command: String, for app: MediaApp) -> String {
-        let body = app == .spotify ? command : """
+        let body = app == .spotify ? "\(command)\n\(spotifyDetails)" : """
             if not (exists document 1) then return false
             tell document 1
                 \(command)
@@ -144,8 +174,21 @@ enum PadActions {
                     return true
                 end tell
             end timeout
-            """
+        """
     }
+
+    // A command can succeed before Spotify has track details ready.
+    private static let spotifyDetails = """
+        try
+            if player state is stopped then return true
+            set song to current track
+            set elapsedSeconds to (player position) as integer
+            set durationSeconds to (duration of song) div 1000
+            return {name of song, artist of song, elapsedSeconds, durationSeconds, player state is playing}
+        on error
+            return true
+        end try
+        """
 
     static let quickTimePlayPause = """
         if playing then
@@ -175,19 +218,21 @@ enum PadActions {
         }
     }
 
-    static func playPause() throws {
-        guard let app = MediaApp.current else { throw PadFailure.noPlayer }
-        try run(app == .spotify ? "playpause" : quickTimePlayPause, in: app)
+    static func playPause(in app: MediaApp) throws -> SpotifyPlayback? {
+        guard MediaApp.current == app else { throw PadFailure.playerChanged }
+        if app == .spotify { return SpotifyPlayback(try run("playpause", in: app)) }
+        _ = try run(quickTimePlayPause, in: app)
+        return nil
     }
 
-    static func skip(forward: Bool) throws {
-        try run(forward ? "next track" : "previous track", in: .spotify)
+    static func skip(forward: Bool) throws -> SpotifyPlayback? {
+        SpotifyPlayback(try run(forward ? "next track" : "previous track", in: .spotify))
     }
 
-    static func seek(_ delta: Double, in app: MediaApp) throws {
-        guard MediaApp.current == app else { throw PadFailure.noPlayer }
-        let seconds = Int((min(max(delta, -1), 1) * 120).rounded())
-        guard seconds != 0 else { return }
-        try run(seekCommand(seconds, for: app), in: app)
+    static func seek(_ seconds: Int, in app: MediaApp) throws -> SpotifyPlayback? {
+        guard MediaApp.current == app else { throw PadFailure.playerChanged }
+        guard seconds != 0 else { return nil }
+        let reply = try run(seekCommand(seconds, for: app), in: app)
+        return app == .spotify ? SpotifyPlayback(reply) : nil
     }
 }
