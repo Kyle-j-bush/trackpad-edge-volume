@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+case "${1:-volume}" in
+    volume)
+        name="Trackpad Edge Volume"
+        executable=TrackpadEdgeVolume
+        plist=App-Info.plist
+        set -- Sources/SystemVolume.swift Sources/ControlPadGesture.swift Sources/PadActions.swift \
+            Sources/PadSettings.swift Sources/PadOverlay.swift Sources/PointerLock.swift \
+            Sources/TrackpadVolumeApp.swift \
+            -framework CoreAudio -framework AudioToolbox -framework CoreServices -framework SwiftUI
+        ;;
+    probe)
+        name="Trackpad Edge Check"
+        executable=TrackpadEdgeCheck
+        plist=Probe-Info.plist
+        set -- Sources/TrackpadProbe.swift
+        ;;
+    *)
+        printf 'Usage: %s [volume|probe]\n' "$0" >&2
+        exit 2
+        ;;
+esac
+
+mkdir -p build
+work="$(mktemp -d "$PWD/build/.compile.XXXXXX")"
+trap 'rm -f "$work/TrackpadBridge.o" "$work/$executable"; rmdir "$work"' EXIT
+
+xcrun clang -std=c17 -O2 -Wall -Wextra -Werror -c Sources/TrackpadBridge.c -o "$work/TrackpadBridge.o"
+xcrun swiftc -swift-version 6 -O -warnings-as-errors \
+    -import-objc-header Sources/TrackpadBridge.h \
+    Sources/EdgeGesture.swift "$@" "$work/TrackpadBridge.o" \
+    -framework AppKit -framework CoreFoundation -o "$work/$executable"
+
+app="$PWD/build/$name.app"
+mkdir -p "$app/Contents/MacOS"
+cp "$plist" "$app/Contents/Info.plist"
+mv "$work/$executable" "$app/Contents/MacOS/$executable"
+# macOS ties permissions to the signature. An ad-hoc one changes on every build, which drops them.
+identity="$(security find-identity -v -p codesigning | awk '/Apple Development|Developer ID Application/ { print $2; exit }')"
+codesign --force --sign "${identity:--}" "$app"
+printf '%s\n' "$app"

@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+xcrun swiftc -swift-version 6 -warnings-as-errors \
+    Sources/EdgeGesture.swift Tests/EdgeGestureCheck.swift -o "$work/edge"
+xcrun swiftc -swift-version 6 -warnings-as-errors \
+    Sources/EdgeGesture.swift Sources/ControlPadGesture.swift Tests/ControlPadCheck.swift -o "$work/pad"
+"$work/edge"
+"$work/pad"
+echo "All gesture checks passed."
