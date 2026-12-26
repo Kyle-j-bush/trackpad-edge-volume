@@ -42,15 +42,22 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
     private let pause = NSMenuItem(title: "Pause", action: #selector(togglePause), keyEquivalent: "")
     private let modeToggle = NSMenuItem(title: "", action: #selector(toggleMode), keyEquivalent: "")
     private let hapticToggle = NSMenuItem(title: "Haptic Ticks", action: #selector(toggleHaptics), keyEquivalent: "")
+    private let markVolume = NSMenuItem(title: "Mark Current Volume", action: #selector(markCurrentVolume), keyEquivalent: "")
+    private let clearVolume = NSMenuItem(title: "Clear Volume Mark", action: #selector(clearVolumeMark), keyEquivalent: "")
     private var edge = Edge(rawValue: UserDefaults.standard.string(forKey: "edge") ?? "") ?? .right
     private lazy var gesture = EdgeGesture(edge: edge)
     private var pad = ControlPadGesture()
     private var mode = PadMode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .volumeOnly
-    private var buttons: [PadAction] = {
-        guard let stored = UserDefaults.standard.stringArray(forKey: "topButtons")?.compactMap(PadAction.init(rawValue:)),
-              stored.count == PadAction.defaults.count else { return PadAction.defaults }
-        return stored
+    private var layouts: [PadPreset: [PadAction]] = {
+        Dictionary(uniqueKeysWithValues: PadPreset.allCases.map { preset in
+            let defaults = preset.defaultButtons
+            let stored = UserDefaults.standard.stringArray(forKey: TrackpadVolumeApp.layoutKey(preset)) ?? []
+            let actions = stored.compactMap(PadAction.init(rawValue:))
+            return (preset, stored.count == defaults.count && actions.count == defaults.count ? actions : defaults)
+        })
     }()
+    private var automaticPresets = !UserDefaults.standard.bool(forKey: "automaticPresetsOff")
+    private var presetAtTouch = PadPreset.standard
     private var settings: NSWindow?
     private var settingsModel: PadSettingsModel?
     fileprivate var session: Session?
@@ -68,11 +75,17 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
     private var outputListener: AudioObjectPropertyListenerBlock?
     private var output: Output?
     private var playerAtTouch: MediaApp?
+    private var fineControl = RailFineControl()
     private var target = 0.0
     private var floor = 0.0
     private var written = 0.0
     private var nextWrite = 0.0
     private var haptics = !UserDefaults.standard.bool(forKey: "hapticsOff")
+    private var volumeMark: Double? = {
+        let level = UserDefaults.standard.double(forKey: "volumeMark")
+        return level > 0 && level < 1 ? level : nil
+    }()
+    private var volumeMarkArmed = true
     private var tickedAt = 0.0
     private var lastTick = 0.0
 
@@ -85,7 +98,7 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         menu.delegate = self
         menu.addItem(status)
         menu.addItem(.separator())
-        for action in [right, left, modeToggle, hapticToggle, pause] {
+        for action in [right, left, modeToggle, hapticToggle, markVolume, clearVolume, pause] {
             action.target = self
             menu.addItem(action)
         }
@@ -115,12 +128,13 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
 
     @objc private func showSettings() {
         if settings == nil {
-            let model = PadSettingsModel(mode: mode, buttons: buttons)
+            let model = PadSettingsModel(mode: mode, layouts: layouts, automaticPresets: automaticPresets)
             settingsModel = model
             let view = PadSettings(model: model, showSetup: { [weak self] in
                 self?.showPermissions()
             }, modeChanged: { [weak self] in self?.setMode($0) },
-               buttonsChanged: { [weak self] in self?.setButtons($0) })
+               buttonsChanged: { [weak self] in self?.setButtons($0, $1) },
+               automaticPresetsChanged: { [weak self] in self?.setAutomaticPresets($0) })
             let controller = NSHostingController(rootView: view)
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 790, height: 417),
                                   styleMask: [.titled, .closable, .miniaturizable],
@@ -166,6 +180,27 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         UserDefaults.standard.set(!haptics, forKey: "hapticsOff")
     }
 
+    @objc private func markCurrentVolume() {
+        do {
+            let level = try volume.currentOutput().level
+            let percent = Int((level * 100).rounded())
+            guard (1...99).contains(percent) else {
+                overlay.flash("Set a volume between 0% and 100%", symbol: "speaker.wave.2")
+                return
+            }
+            volumeMark = level
+            UserDefaults.standard.set(level, forKey: "volumeMark")
+            overlay.flash("Volume marked at \(percent)%", symbol: "bookmark.fill")
+        } catch {
+            overlay.flash(error.localizedDescription, symbol: "exclamationmark.circle")
+        }
+    }
+
+    @objc private func clearVolumeMark() {
+        volumeMark = nil
+        UserDefaults.standard.removeObject(forKey: "volumeMark")
+    }
+
     @objc private func toggleMode() {
         setMode(mode == .controlPad ? .volumeOnly : .controlPad)
     }
@@ -179,11 +214,22 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         updateActivationTimer()
     }
 
-    private func setButtons(_ selected: [PadAction]) {
-        guard selected.count == PadAction.defaults.count else { return }
-        buttons = selected
-        settingsModel?.buttons = selected
-        UserDefaults.standard.set(buttons.map(\.rawValue), forKey: "topButtons")
+    private static func layoutKey(_ preset: PadPreset) -> String {
+        preset == .standard ? "topButtons" : "topButtons.\(preset.rawValue)"
+    }
+
+    private func setButtons(_ preset: PadPreset, _ selected: [PadAction]) {
+        guard selected.count == preset.defaultButtons.count else { return }
+        layouts[preset] = selected
+        settingsModel?.layouts = layouts
+        UserDefaults.standard.set(selected.map(\.rawValue), forKey: Self.layoutKey(preset))
+        if mode == .controlPad { resetInput() }
+    }
+
+    private func setAutomaticPresets(_ enabled: Bool) {
+        automaticPresets = enabled
+        settingsModel?.automaticPresets = enabled
+        UserDefaults.standard.set(!enabled, forKey: "automaticPresetsOff")
         if mode == .controlPad { resetInput() }
     }
 
@@ -194,6 +240,7 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         left.isHidden = mode == .controlPad
         modeToggle.title = mode == .controlPad ? "Switch to Volume Only" : "Switch to Control Pad"
         hapticToggle.state = haptics ? .on : .off
+        clearVolume.isHidden = volumeMark == nil
         pause.title = paused ? "Resume" : "Pause"
         guard session != nil else { return }
         do {
@@ -339,6 +386,10 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         }
         if mode == .controlPad { refreshActivation() }
         if mode == .controlPad && !touching && count == 1 && held {
+            // Keep the displayed layout bound to this touch even if focus changes.
+            presetAtTouch = automaticPresets
+                ? PadPreset.active(for: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+                : .standard
             playerAtTouch = MediaApp.current
         }
         touching = count > 0
@@ -359,19 +410,17 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
                 try processRail(update, rail: rail, now: now)
             case .buttonPreview(let index):
                 guard padActive else { break }
-                overlay.highlight(index, buttons: buttons)
+                overlay.highlight(index, buttons: layouts[presetAtTouch] ?? presetAtTouch.defaultButtons,
+                                  preset: presetAtTouch)
                 if haptics { playTick(TEVTickLight) }
             case .button(let index):
-                try perform(buttons[index])
+                let buttons = layouts[presetAtTouch] ?? presetAtTouch.defaultButtons
+                try perform(buttons[index], player: playerAtTouch)
             case .missionControl:
                 try perform(.missionControl)
             case .seek(let distance):
                 guard abs(distance) >= 0.008 else { break }
-                guard let playerAtTouch else { throw PadFailure.noPlayer }
-                try PadActions.seek(distance, in: playerAtTouch)
-                overlay.flash(distance > 0 ? "Seek forward" : "Seek back",
-                              symbol: distance > 0 ? "forward" : "backward")
-                slideFailure = nil
+                try seekPlayback(Int((distance * 120).rounded()), in: playerAtTouch)
             case .cancelled:
                 output = nil
                 overlay.hideShortcuts()
@@ -400,20 +449,20 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
                 floor = min(target, 0.06)
             }
             tickedAt = target
+            fineControl.reset(now: now)
+            volumeMarkArmed = true
             written = target
             nextWrite = 0
             status.title = readyTitle
         case .moved(let deltaY):
-            let old = target
-            target = min(1, max(floor, target + deltaY))
-            tick(from: old, now: now)
+            target = min(1, max(floor, target + fineControl.adjustedDelta(deltaY, now: now)))
             if now >= nextWrite {
-                try flush()
+                try flush(rail: rail, now: now)
                 nextWrite = now + 1.0 / 60
             }
         case .ended:
             defer { output = nil }
-            try flush()
+            try flush(rail: rail, now: now)
         case .cancelled:
             output = nil
         case .idle:
@@ -421,10 +470,11 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         }
     }
 
-    /// Ticks at every sixteenth, like the steps of the volume keys, and harder at either end.
-    private func tick(from old: Double, now: Double) {
+    private func tick(from old: Double, rail: PadRail, now: Double) {
         guard haptics, target != old else { return }
         if target == floor || target == 1 {
+            playTick(TEVTickStrong)
+        } else if rail == .volume, passedVolumeMark(from: old) {
             playTick(TEVTickStrong)
         } else if abs(target - tickedAt) >= 1.0 / 16, now - lastTick >= 0.03 {
             playTick(TEVTickLight)
@@ -435,7 +485,16 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
         lastTick = now
     }
 
-    private func flush() throws {
+    private func passedVolumeMark(from old: Double) -> Bool {
+        guard let mark = volumeMark else { return false }
+        if abs(old - mark) >= 0.02 { volumeMarkArmed = true }
+        guard volumeMarkArmed,
+              (old < mark && target >= mark) || (old > mark && target <= mark) else { return false }
+        volumeMarkArmed = false
+        return true
+    }
+
+    private func flush(rail: PadRail, now: Double) throws {
         guard let output, target != written,
               abs(target - written) >= 0.002 || target == floor || target == 1 else { return }
         switch output {
@@ -446,18 +505,51 @@ private final class TrackpadVolumeApp: NSObject, NSApplicationDelegate, NSMenuDe
             try ScreenBrightness.set(target, on: display)
             overlay.level(.brightness, target)
         }
+        let previous = written
         written = target
+        tick(from: previous, rail: rail, now: now)
     }
 
-    private func perform(_ action: PadAction) throws {
+    private func seekPlayback(_ seconds: Int, in player: MediaApp?) throws {
+        guard let player else { throw PadFailure.noPlayer }
+        let playback = try PadActions.seek(seconds, in: player)
+        let title = seconds > 0 ? "Seek forward" : "Seek back"
+        let symbol = seconds > 0 ? "forward.fill" : "backward.fill"
+        if player == .spotify {
+            overlay.spotify(title, symbol: symbol, playback: playback)
+        } else {
+            overlay.flash(title, symbol: symbol)
+        }
+        slideFailure = nil
+    }
+
+    private func perform(_ action: PadAction, player: MediaApp? = nil) throws {
         slideFailure = nil
         switch action {
         case .notes: try PadActions.launch("com.apple.Notes")
         case .screenshot: try PadActions.launch("com.apple.screenshot.launcher")
+        case .homeFolder: try PadActions.openFolder(.homeDirectory)
+        case .downloadsFolder: try PadActions.openFolder(.downloadsDirectory)
+        case .applicationsFolder: try PadActions.openFolder(.applicationDirectory)
         case .desktop: openMissionControl(desktop: true)
-        case .playback: try PadActions.playPause()
-        case .previousTrack: try PadActions.skip(forward: false)
-        case .nextTrack: try PadActions.skip(forward: true)
+        case .playback:
+            guard let app = player else { throw PadFailure.noPlayer }
+            let playback = try PadActions.playPause(in: app)
+            if app == .spotify {
+                switch playback?.isPlaying {
+                case true?: overlay.spotify("Playing", symbol: "play.fill", playback: playback)
+                case false?: overlay.spotify("Paused", symbol: "pause.fill", playback: playback)
+                case nil: overlay.spotify(action.title, symbol: action.symbol, playback: nil)
+                }
+                return
+            }
+        case .previousTrack, .nextTrack:
+            let playback = try PadActions.skip(forward: action == .nextTrack)
+            overlay.spotify(action.title, symbol: action.symbol, playback: playback)
+            return
+        case .seekBack, .seekForward:
+            try seekPlayback(action == .seekForward ? 15 : -15, in: player)
+            return
         case .mute:
             let muted = try volume.toggleMute()
             overlay.level(.volume, try volume.currentOutput().level, muted: muted)

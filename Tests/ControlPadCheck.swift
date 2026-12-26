@@ -3,6 +3,17 @@ import Foundation
 @main
 struct ControlPadCheck {
     static func main() {
+        assert(PadPreset.active(for: nil) == .standard)
+        assert(PadPreset.active(for: "com.apple.Notes") == .standard)
+        assert(PadPreset.active(for: "com.apple.finder") == .finder)
+        assert(PadPreset.active(for: "com.spotify.client") == .spotify)
+        assert(PadPreset.active(for: "com.apple.QuickTimePlayerX") == .quickTime)
+        assert(PadPreset.standard.defaultButtons == PadAction.defaults)
+        assert(PadPreset.allCases.allSatisfy { $0.defaultButtons.count == 5 })
+        assert(PadPreset.finder.defaultButtons == [.homeFolder, .downloadsFolder, .applicationsFolder, .desktop, .screenshot])
+        assert(PadPreset.spotify.defaultButtons == [.previousTrack, .seekBack, .playback, .seekForward, .nextTrack])
+        assert(PadPreset.quickTime.defaultButtons == [.seekBack, .playback, .seekForward, .mute, .desktop])
+
         var pad = ControlPadGesture()
         var now = 0.0
         @discardableResult

@@ -10,9 +10,9 @@ A menu bar app that turns a MacBook's trackpad into a control pad. Hold **Right 
 | Bottom edge | Slide left or right, then lift, to seek in QuickTime Player or Spotify |
 | Center | Draw a circle to open Mission Control |
 
-The pointer stays still while Right Command is held. The trackpad clicks as you move between buttons or change a level. Turn that off with **Haptic Ticks** in the menu.
+The pointer stays still while Right Command is held. Slide slowly for finer volume or brightness changes and quickly for bigger changes. The trackpad clicks as you move between buttons or change a level. Use **Mark Current Volume** in the menu to feel a stronger tick at your listening level, or turn all ticks off with **Haptic Ticks**.
 
-The top buttons start as Notes, Screenshot, Show Desktop, Play / Pause and Mute. Change them in **Settings… → Customize buttons…**, which also has Previous Track and Next Track for Spotify, and Mission Control.
+The top strip shows the current layout. **Finder** has folder shortcuts, **Spotify** has track and 15-second controls, and **QuickTime** has playback controls. Other apps use **Default**. In **Settings…**, choose a layout and click **Customize buttons…**, or turn off **Switch by app** to always use your Default buttons.
 
 There's also a **Volume only** mode, where one edge changes the volume without holding a key.
 
